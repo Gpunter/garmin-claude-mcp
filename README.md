@@ -2,21 +2,20 @@
 
 Connect your Garmin training data to Claude, and let Claude push structured workouts back to your watch. Free to run. No subscription.
 
-Claude reads your recent activities and wellness data, designs a workout, and writes it to your intervals.icu calendar. Intervals.icu syncs it to Garmin Connect, and it lands on your watch.
+Claude reads your sleep, HRV, runs and more straight from Garmin's official Personal API, designs a workout, and writes it to your intervals.icu calendar. Intervals.icu syncs it to Garmin Connect, and it lands on your watch.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/kbaudour/garmin-claude-mcp)
 
 ## Why it works this way
 
-Garmin's developer API is closed to individuals. Applications are approved for companies, and the program is currently suspended to new applicants. Unofficial libraries that log in with your Garmin password exist, but Garmin has broken them before by changing its auth flow.
-
-Intervals.icu has an official Garmin partnership that predates the program closing. It already syncs both directions, including pushing planned workouts to your watch. It also has a documented API with a personal key. So Claude talks to intervals.icu, and intervals.icu talks to Garmin. Your Garmin password never leaves Garmin.
+Garmin's Personal API gives you official access to your own data with a key you create yourself, but it is read-only: it cannot send workouts. Intervals.icu syncs planned workouts to Garmin Connect and has its own documented API. So reading goes straight to Garmin, and workouts go through intervals.icu. Your Garmin password is never needed.
 
 ## What you need
 
 - A Garmin device syncing to Garmin Connect
 - A free [intervals.icu](https://intervals.icu) account with Garmin connected under Settings > Integrations, and **"Upload planned workouts" turned on**
 - Your intervals.icu API key and athlete id, both under Settings > Developer Settings
+- A Garmin Personal API key, created at https://connect.garmin.com/app/settings/personalApiToken. **Keys expire**, so note the date: when it passes, create a new one and replace the `GARMIN_API_KEY` secret
 - A free Cloudflare account
 
 If "Upload planned workouts" is off, everything below will work perfectly and nothing will ever reach your watch. Check it first.
@@ -26,7 +25,7 @@ If "Upload planned workouts" is off, everything below will work perfectly and no
 ### Option 1: Deploy button
 
 1. Click the button above. Cloudflare forks this repo to your GitHub, provisions the KV namespace and Durable Object, and prompts you for three secrets.
-2. Fill in `INTERVALS_API_KEY`, `INTERVALS_ATHLETE_ID`, and `MCP_PASSWORD`. Generate the password with `openssl rand -hex 32`.
+2. Fill in `INTERVALS_API_KEY`, `INTERVALS_ATHLETE_ID`, and `MCP_PASSWORD`. Generate the password with `openssl rand -hex 32`. Then add a `GARMIN_API_KEY` secret under Settings > Variables and Secrets.
 3. Deploy. You get a URL like `https://garmin-claude-mcp.<subdomain>.workers.dev`.
 
 ### Option 2: Manual
@@ -42,6 +41,7 @@ npx wrangler kv namespace create OAUTH_KV
 npx wrangler secret put INTERVALS_API_KEY
 npx wrangler secret put INTERVALS_ATHLETE_ID
 npx wrangler secret put MCP_PASSWORD
+npx wrangler secret put GARMIN_API_KEY
 
 npm run deploy
 ```
@@ -60,19 +60,24 @@ You will see a password page. Enter your `MCP_PASSWORD`. Once connected on web, 
 
 ## Tools
 
-| Tool | What it does |
+| Tools | What they do |
 | --- | --- |
-| `getRecentActivities` | Recent training history |
-| `getWellness` | Sleep, HRV, resting HR, recovery signals |
-| `listUpcomingEvents` | What is already on the calendar |
-| `createWorkout` | Writes a structured workout, which syncs to Garmin |
-| `updateWorkout` | Edits an existing planned workout |
-| `deleteEvent` | Removes a planned workout |
+| `garmin_get_sleep`, `garmin_get_sleep_history`, `garmin_get_hrv`, `garmin_get_hrv_history` | Sleep stages, scores, naps and overnight HRV |
+| `garmin_search_activities`, `garmin_get_activity`, `garmin_get_activity_fit` and 3 more | Runs and other activities, weekly and monthly totals, splits, laps |
+| `garmin_get_daily_summary`, `garmin_get_body_battery`, `garmin_get_stress`, `garmin_get_heart_rate` and 4 more | Daily health and recovery |
+| `garmin_get_vo2_max`, `garmin_get_heart_rate_zones`, `garmin_get_weight` and 3 more | Fitness and body measurements |
+| `garmin_get_nutrition`, `garmin_get_profile_settings` and 2 more | Food log, cycle tracking, profile |
+| `listUpcomingEvents`, `createWorkout`, `updateWorkout`, `deleteEvent` | Planned workouts, through intervals.icu |
+| `garminStatus`, `garminGet` | Check the Garmin key; reach an endpoint without its own tool |
+
+"Today" uses Europe/London. Set a `TIMEZONE` variable (an IANA name) to change it.
+
+Run the tests with `npm test`.
 
 ## First prompt to try
 
 ```
-Pull my wellness data for the last 7 days and my recent activities for the
+Pull my sleep and HRV for the last 7 days and my runs for the
 last 14 days.
 
 Based on what you see there, recovery, training load, how recent runs have
@@ -99,3 +104,5 @@ $0/month. Cloudflare Workers free tier covers 100,000 requests per day. Interval
 ## License
 
 MIT
+
+The Garmin tools (`src/garmin/client.ts`, `dates.ts`, `fit.ts`, and `src/mcp/`) are adapted from [barcia/garmin-mcp](https://github.com/barcia/garmin-mcp), commit 4686808, MIT, copyright Iván Barcia. See `src/mcp/LICENSE-barcia-garmin-mcp`.

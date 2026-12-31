@@ -2,12 +2,21 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
-import { garminGet, garminStatus } from "./garmin";
+import { GarminClient } from "./garmin/client";
+import { addDays, today } from "./garmin/dates";
+import { garminGet, garminStatus } from "./garmin/raw";
+import type { ToolContext } from "./mcp/context";
+import { INSTRUCTIONS } from "./mcp/instructions";
+import { registerActivityTools } from "./mcp/tools/activities";
+import { registerBodyTools } from "./mcp/tools/body";
+import { registerDailyTools } from "./mcp/tools/daily";
+import { registerProfileTools } from "./mcp/tools/profile";
+import { registerSleepTools } from "./mcp/tools/sleep";
 
 const BASE = "https://intervals.icu/api/v1";
 
 export class MyMCP extends McpAgent {
-  server = new McpServer({ name: "Intervals.icu", version: "1.0.0" });
+  server = new McpServer({ name: "Garmin", version: "2.0.0" }, { instructions: INSTRUCTIONS });
 
   private authHeader() {
     return `Basic ${btoa(`API_KEY:${this.env.INTERVALS_API_KEY}`)}`;
@@ -31,33 +40,35 @@ export class MyMCP extends McpAgent {
   async init() {
     const athlete = this.env.INTERVALS_ATHLETE_ID;
 
-    this.server.tool(
-      "getRecentActivities",
-      { days: z.number().optional().describe("Days back, default 14") },
-      async ({ days = 14 }) => {
-        const oldest = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
-        const data = await this.icu(`/athlete/${athlete}/activities?oldest=${oldest}`);
-        return { content: [{ type: "text", text: JSON.stringify(data) }] };
-      },
-    );
+    const todayLocal = () => today(this.env.TIMEZONE || "Europe/London");
 
-    this.server.tool(
-      "getWellness",
-      { days: z.number().optional().describe("Days back, default 7") },
-      async ({ days = 7 }) => {
-        const oldest = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
-        const data = await this.icu(`/athlete/${athlete}/wellness?oldest=${oldest}`);
-        return { content: [{ type: "text", text: JSON.stringify(data) }] };
-      },
-    );
+    // --- Garmin Connect Personal API (read-only) ---------------------------
+
+    const ctx: ToolContext = {
+      server: this.server,
+      garmin: new GarminClient({
+        // A missing key must not stop the workout tools from loading.
+        apiKey: this.env.GARMIN_API_KEY || "not-configured",
+        region: "global",
+        kv: this.env.OAUTH_KV,
+      }),
+      today: todayLocal,
+    };
+    registerDailyTools(ctx);
+    registerSleepTools(ctx);
+    registerActivityTools(ctx);
+    registerBodyTools(ctx);
+    registerProfileTools(ctx);
+
+    // --- Workouts, through Intervals.icu (syncs to Garmin and the watch) ----
 
     this.server.tool(
       "listUpcomingEvents",
       { days: z.number().optional().describe("Days ahead, default 14") },
       async ({ days = 14 }) => {
-        const today = new Date().toISOString().slice(0, 10);
-        const newest = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-        const data = await this.icu(`/athlete/${athlete}/events?oldest=${today}&newest=${newest}`);
+        const oldest = todayLocal();
+        const newest = addDays(oldest, days);
+        const data = await this.icu(`/athlete/${athlete}/events?oldest=${oldest}&newest=${newest}`);
         return { content: [{ type: "text", text: JSON.stringify(data) }] };
       },
     );
@@ -102,14 +113,14 @@ export class MyMCP extends McpAgent {
       },
     );
 
-    // --- Garmin Connect Personal API (read-only) ---------------------------
+    // --- Garmin key check and fallback for endpoints without their own tool --
 
     this.server.tool(
       "garminStatus",
       {},
       async () => {
         try {
-          const data = await garminStatus(this.env as any);
+          const data = await garminStatus(this.env);
           return { content: [{ type: "text", text: JSON.stringify(data) }] };
         } catch (e) {
           return { isError: true, content: [{ type: "text", text: String(e instanceof Error ? e.message : e) }] };
@@ -125,7 +136,7 @@ export class MyMCP extends McpAgent {
       },
       async ({ url, maxChars }) => {
         try {
-          const data = await garminGet(this.env as any, url, maxChars);
+          const data = await garminGet(this.env, url, maxChars);
           return { content: [{ type: "text", text: JSON.stringify(data) }] };
         } catch (e) {
           return { isError: true, content: [{ type: "text", text: String(e instanceof Error ? e.message : e) }] };
@@ -146,9 +157,9 @@ export class MyMCP extends McpAgent {
 
 function loginPage(state: string, error: string) {
   return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Intervals.icu MCP</title>
+  <title>Garmin MCP</title>
   <body style="font-family:system-ui;max-width:20rem;margin:4rem auto">
-  <h2>Intervals.icu MCP</h2>
+  <h2>Garmin MCP</h2>
   <p style="color:#c00">${error}</p>
   <form method="post">
     <input type="hidden" name="state" value="${state}">
